@@ -185,6 +185,9 @@ details.adv summary::-webkit-details-marker{display:none}
 details.adv[open] summary{border-bottom:1px solid var(--line)}
 details.adv>*:not(summary){margin:12px 16px}
 details.adv>*:last-child{margin-bottom:16px}
+.nearlist{display:flex;flex-direction:column;gap:8px}
+.nearlist .btn{width:100%;flex-direction:row;justify-content:space-between;padding:0 16px;font-size:15px}
+.nearlist .btn small{font-weight:600;color:var(--muted);font-size:12px}
 .testout{font-size:13px;line-height:1.6;white-space:pre-wrap;color:var(--fg)}
 .testout:empty{display:none}
 .voice{display:flex;align-items:center;flex-wrap:wrap;justify-content:center;gap:8px;padding:8px 10px;border-radius:14px;background:var(--panel);border:1px solid var(--line)}
@@ -377,6 +380,13 @@ details.adv>*:last-child{margin-bottom:16px}
       <button class="icon" id="btnOnBack" type="button" aria-label="Back to menu"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
       <div class="title"><b id="onTitle">Multiplayer</b><span id="onSub">Two phones, one room</span></div>
       <span style="width:44px"></span>
+    </div>
+    <div class="card" id="nearCard">
+      <h2>Same Wi-Fi or hotspot</h2>
+      <p class="hintline">No code needed. Both phones join the same Wi-Fi, or the host turns on a hotspot and the other player connects to it. One player hosts. The other taps the game in the list.</p>
+      <div class="row2"><button class="btn primary" id="btnNearHost" type="button">Host a game</button><button class="btn primary" id="btnNearFind" type="button">Find a game</button></div>
+      <div class="netmsg" id="nearNote" role="status" aria-live="polite"></div>
+      <div class="nearlist" id="nearList"></div>
     </div>
     <div class="card">
       <h2>Create a room</h2>
@@ -1252,7 +1262,7 @@ function genCode(v){var c=v?'V':ALPHA_NV[(Math.random()*ALPHA_NV.length)|0];for(
 function netMsg(t,cls){var el=$('netMsg');el.textContent=t||'';el.className='netmsg'+(cls?' '+cls:'')}
 function netSend(o){if(net.conn&&net.conn.open){try{net.conn.send(o)}catch(e){}}}
 function netClose(){
-  clearInterval(net.hb);clearInterval(net.watch);clearTimeout(net.joinT);clearInterval(net.stT);net.gn=0;net.ackN=0;net.sid++;voiceStop();
+  clearInterval(net.hb);clearInterval(net.watch);clearTimeout(net.joinT);clearInterval(net.stT);net.gn=0;net.ackN=0;net.sid++;voiceStop();if(typeof nearStop==='function')nearStop();
   var oc=net.conn,op=net.peer,rl=net.relay;net.peer=null;net.conn=null;net.relay=null;
   try{if(oc)oc.close()}catch(e){}
   try{if(op)op.destroy()}catch(e){}
@@ -1268,7 +1278,7 @@ function showOnline(voiceMode){
   $('turnInp').value=set.turn||'';
   $('home').hidden=true;$('game').hidden=true;$('online').hidden=false;window.scrollTo(0,0);audio();
   $('hostRules').textContent='Rules: '+(set.rules==='flying'?'long-jump kings':'short kings')+'. Change this in Game setup on the menu. You play first as red.';
-  netMsg('');
+  netMsg('');if(typeof nearStop==='function'){nearStop();$('nearNote').textContent=''}
 }
 function createRoom(){
   netClose();netMsg('Creating your room...');
@@ -1359,7 +1369,7 @@ function wire(c){
   c.on('error',function(){if(net.conn===c)lostConn('The connection was lost.')});
 }
 function startOnline(){
-  net.started=true;net.remMe=net.remOpp=false;clearTimeout(net.joinT);
+  nearStop();net.started=true;net.remMe=net.remOpp=false;clearTimeout(net.joinT);
   var rules=set.rules;
   net.gn++;
   if(net.role==='host')sendStart(rules);
@@ -1430,8 +1440,17 @@ document.querySelectorAll('#reacts button').forEach(function(b){b.addEventListen
   var now=Date.now();if(now-lastReact<1000)return;lastReact=now;
   netSend({t:'react',e:b.dataset.e});popText('You '+b.dataset.e);
 })});
-$('playOnline').addEventListener('click',function(){showOnline(false)});
-$('playVoice').addEventListener('click',function(){showOnline(true)});
+function needNet(){if(navigator.onLine===false){popText('No internet. Multiplayer and Online mode need it. The computer and two players work offline.');return true}return false}
+$('playOnline').addEventListener('click',function(){if(!needNet())showOnline(false)});
+$('playVoice').addEventListener('click',function(){if(!needNet())showOnline(true)});
+/* offline support: save the game on the first visit so it opens with no internet */
+if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost')){
+  window.addEventListener('load',function(){
+    navigator.serviceWorker.register('sw.js').then(function(){return navigator.serviceWorker.ready}).then(function(){
+      fetch(location.href,{cache:'reload'}).catch(function(){});
+    }).catch(function(){});
+  });
+}
 
 /* ---------- connection check ---------- */
 function runCheck(){
@@ -1493,6 +1512,74 @@ $('btnCancel').addEventListener('click',function(){netClose();netMsg('')});
 $('btnJoin').addEventListener('click',joinRoom);
 $('joinCode').addEventListener('keydown',function(e){if(e.key==='Enter')joinRoom()});
 $('joinCode').addEventListener('input',function(){this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'')});
+
+/* ---------- nearby games: phones on the same Wi-Fi or hotspot find each other without a code ---------- */
+var near={mqs:[],timer:null,list:null,hosts:{},tp:'',sid:0};
+function netId(cb){
+  if(window.CL_NETID)return cb(window.CL_NETID);
+  var done=false,pc,tm;
+  function fin(ip){if(done)return;done=true;clearTimeout(tm);try{pc&&pc.close()}catch(e){}
+    if(!ip)return cb(null);var h=5381;for(var i=0;i<ip.length;i++)h=((h*33)^ip.charCodeAt(i))>>>0;cb(h.toString(36))}
+  if(!window.RTCPeerConnection)return fin(null);
+  try{pc=new RTCPeerConnection({iceServers:BASE_ICE})}catch(e){return fin(null)}
+  pc.onicecandidate=function(e){if(!e.candidate)return;var c=e.candidate.candidate;if(/ typ srflx/.test(c)){var p=c.split(' ');fin(p[4])}};
+  pc.createDataChannel('n');pc.createOffer().then(function(o){return pc.setLocalDescription(o)}).catch(function(){fin(null)});
+  tm=setTimeout(function(){fin(null)},6000);
+}
+function nearStop(){
+  near.sid++;clearInterval(near.timer);near.timer=null;
+  near.mqs.forEach(function(q){q.stop()});near.mqs=[];near.hosts={};
+  var l=$('nearList');if(l)l.textContent='';
+}
+function nearOpen(cb){
+  var sid=++near.sid;
+  netId(function(id){
+    if(sid!==near.sid)return;
+    if(!id){$('nearNote').textContent='Could not find your network. This needs a Wi-Fi or hotspot that is connected to the internet. You can still use a room code below.';return}
+    near.tp='checkerlib-v1/near/'+id;
+    BROKERS.forEach(function(u){var q=new Mq(u);near.mqs.push(q);q.sub(near.tp);cb(q);q.start()});
+  });
+}
+function nearHost(){
+  $('nearNote').textContent='Looking for your network...';
+  var sid=near.sid+1;
+  nearOpen(function(q){
+    function beat(){if(net.code&&!net.started)q.pub(near.tp,JSON.stringify({k:'host',c:net.code,n:set.p1,v:net.voice?1:0}))}
+    q.on('open',beat);
+    if(!near.timer)near.timer=setInterval(function(){near.mqs.forEach(function(m){if(m.up&&net.code&&!net.started)m.pub(near.tp,JSON.stringify({k:'host',c:net.code,n:set.p1,v:net.voice?1:0}))})},2500);
+    $('nearNote').textContent='Your game is visible to players on this Wi-Fi or hotspot. They can tap it in Find a game.';
+  });
+}
+function nearFind(){
+  $('nearNote').textContent='Looking for games on this network...';$('nearList').textContent='';
+  var t0=Date.now();
+  nearOpen(function(q){
+    q.on('msg',function(e){
+      var m;try{m=JSON.parse(dec8.decode(e.payload))}catch(x){return}
+      if(!m||m.k!=='host'||typeof m.c!=='string'||!/^[A-Z0-9]{5}$/.test(m.c))return;
+      near.hosts[m.c]={n:String(m.n||'Host').slice(0,20),v:m.v?1:0,t:Date.now()};
+      nearRender();
+    });
+  });
+  clearInterval(near.timer);
+  near.timer=setInterval(function(){nearRender(Date.now()-t0)},1500);
+}
+function nearRender(age){
+  var box=$('nearList'),now=Date.now(),codes=Object.keys(near.hosts).filter(function(c){return now-near.hosts[c].t<9000});
+  box.textContent='';
+  codes.forEach(function(c){
+    var h=near.hosts[c],b=document.createElement('button');b.type='button';b.className='btn';
+    var a=document.createElement('span');a.textContent=h.n+'\u2019s game';
+    var sm=document.createElement('small');sm.textContent=h.v?'with voice':'Tap to join';
+    b.appendChild(a);b.appendChild(sm);
+    b.addEventListener('click',function(){$('joinCode').value=c;nearStop();joinRoom()});
+    box.appendChild(b);
+  });
+  if(codes.length)$('nearNote').textContent='Games on this network. Tap one to join.';
+  else if(age>12000)$('nearNote').textContent='No games found yet. Ask the host to tap Host a game, and check you are on the same Wi-Fi or hotspot.';
+}
+$('btnNearHost').addEventListener('click',function(){if(needNet())return;createRoom();nearHost()});
+$('btnNearFind').addEventListener('click',function(){if(needNet())return;nearStop();nearFind()});
 function copyText(t,done){
   function fallback(){var ta=document.createElement('textarea');ta.value=t;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();try{document.execCommand('copy')}catch(e){}document.body.removeChild(ta);done()}
   if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(t).then(done,fallback);else fallback();
@@ -1542,7 +1629,7 @@ function showHome(){
   if(s)$('resumeInfo').textContent=(s.G.mode==='ai'?'Computer · '+LEVELS[s.G.diff].name:'Two players')+' · '+s.history.length+' moves played';
   syncUI();window.scrollTo(0,0);
 }
-function showGame(){$('home').hidden=true;$('game').hidden=false;window.scrollTo(0,0);audio()}
+function showGame(){$('home').hidden=true;$('online').hidden=true;$('game').hidden=false;window.scrollTo(0,0);try{document.documentElement.scrollTop=0;document.body.scrollTop=0}catch(e){}audio()}
 function modeSettings(mode){return {mode:mode,diff:set.diff,color:set.color,rules:set.rules}}
 $('playAi').addEventListener('click',function(){showGame();newGame(modeSettings('ai'))});
 $('playPvp').addEventListener('click',function(){showGame();newGame(modeSettings('pvp'))});
