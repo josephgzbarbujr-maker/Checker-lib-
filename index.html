@@ -188,6 +188,7 @@ details.adv>*:last-child{margin-bottom:16px}
 .nearlist{display:flex;flex-direction:column;gap:8px}
 .nearlist .btn{width:100%;flex-direction:row;justify-content:space-between;padding:0 16px;font-size:15px}
 .nearlist .btn small{font-weight:600;color:var(--muted);font-size:12px}
+.diag{font-size:12px;line-height:1.5;color:var(--muted);text-align:center;min-height:18px;padding:0 8px}
 .testout{font-size:13px;line-height:1.6;white-space:pre-wrap;color:var(--fg)}
 .testout:empty{display:none}
 .voice{display:flex;align-items:center;flex-wrap:wrap;justify-content:center;gap:8px;padding:8px 10px;border-radius:14px;background:var(--panel);border:1px solid var(--line)}
@@ -385,9 +386,12 @@ details.adv>*:last-child{margin-bottom:16px}
       <h2>Same Wi-Fi or hotspot</h2>
       <p class="hintline">No code needed. Both phones join the same Wi-Fi, or the host turns on a hotspot and the other player connects to it. One player hosts. The other taps the game in the list.</p>
       <div class="row2"><button class="btn primary" id="btnNearHost" type="button">Host a game</button><button class="btn primary" id="btnNearFind" type="button">Find a game</button></div>
+      <div class="netmsg" id="nearWait" hidden><span class="spin"></span>Waiting for a player to join</div>
+      <button class="linkbtn" id="btnNearCancel" type="button" hidden>Stop hosting</button>
       <div class="netmsg" id="nearNote" role="status" aria-live="polite"></div>
       <div class="nearlist" id="nearList"></div>
     </div>
+    <div id="roomCards">
     <div class="card">
       <h2>Create a room</h2>
       <p class="hintline" id="hostRules"></p>
@@ -405,11 +409,13 @@ details.adv>*:last-child{margin-bottom:16px}
       <input class="field" id="joinCode" type="text" inputmode="text" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="CODE" aria-label="Room code">
       <button class="btn primary wide" id="btnJoin" type="button">Join room</button>
     </div>
+    </div>
     <div class="card voicenote" id="voiceNote" hidden>
       <h2>Voice chat is on</h2>
       <p class="hintline">Allow the microphone when your browser asks. Use headphones so your friend does not hear an echo. Voice rooms have a code that starts with the letter V.</p>
     </div>
     <div class="netmsg" id="netMsg" role="status" aria-live="polite"></div>
+    <div class="diag" id="netDiag" aria-live="off"></div>
     <details class="card adv" id="advBox">
       <summary>Connection settings (optional)</summary>
       <p class="hintline">Voice goes directly between the two phones. On some networks, such as certain mobile data plans, a relay server is needed. If voice will not connect, paste the link or JSON from a TURN service here, for example a free Metered account. Leave it empty otherwise.</p>
@@ -419,8 +425,10 @@ details.adv>*:last-child{margin-bottom:16px}
     </details>
     <div class="card rules">
       <h2>How it works</h2>
-      <p>One player creates a room and shares the five-letter code. The other player types it in. The room creator plays first as red. Both phones need an internet connection, and keep this page open during the game. It connects phone to phone when it can and through a relay when it can't, so it works across countries.</p>
+      <p id="howCode">One player creates a room and shares the five-letter code. The other player types it in. The room creator plays first as red. Both phones need an internet connection, and keep this page open during the game. It connects phone to phone when it can and through a relay when it can't, so it works across countries.</p>
       <p>Moves are checked on both phones, so every move has to be legal. You can send quick reactions during the game.</p>
+      <p id="howNear" hidden>One player taps Host a game. The other player, on the same Wi-Fi or hotspot, taps Find a game and then taps the host's game. The game starts by itself. The Wi-Fi or hotspot needs an internet connection so the phones can find each other. After that the game is played directly between the two phones.</p>
+      <p class="hintline" id="verLine"></p>
       <p id="voiceHow" hidden>In Online mode you can also talk to each other during the game. Mute your microphone or turn off the sound any time from the voice bar under the board.</p>
     </div>
   </section>
@@ -1007,7 +1015,7 @@ function Mq(url){
     ws.onclose=function(){clearInterval(pingT);clearTimeout(conT);if(t.up){t.up=false;t.emit('down')}if(!stopped)retry()};
     ws.onerror=function(){};
   }
-  function retry(){if(stopped)return;if(++fails>4){t.dead=true;t.emit('dead');return}setTimeout(connect,Math.min(5000,700*fails))}
+  function retry(){if(stopped)return;if(++fails===5){t.dead=true;t.emit('dead')}setTimeout(connect,fails>4?12000:Math.min(5000,700*fails))}
   function subscribe(tp){raw(0x82,new Uint8Array([0,1].concat(str(tp),[0])))}
   t.sub=function(tp){topics.push(tp);if(t.up)subscribe(tp)};
   t.pub=function(tp,payload){
@@ -1275,6 +1283,11 @@ function showOnline(voiceMode){
   $('onTitle').textContent=net.wantVoice?'Online mode':'Multiplayer';
   $('onSub').textContent=net.wantVoice?'Play and talk live':'Two phones, one room';
   $('voiceNote').hidden=!net.wantVoice;$('voiceHow').hidden=!net.wantVoice;
+  $('nearCard').hidden=net.wantVoice;$('roomCards').hidden=!net.wantVoice;
+  $('howCode').hidden=!net.wantVoice;$('howNear').hidden=net.wantVoice;
+  $('onSub').textContent=net.wantVoice?'Play and talk live':'Same Wi-Fi or hotspot';
+  $('verLine').textContent='Version '+APP_VER+'. Both phones must show the same version.';
+  $('nearWait').hidden=true;$('btnNearCancel').hidden=true;
   $('turnInp').value=set.turn||'';
   $('home').hidden=true;$('game').hidden=true;$('online').hidden=false;window.scrollTo(0,0);audio();
   $('hostRules').textContent='Rules: '+(set.rules==='flying'?'long-jump kings':'short kings')+'. Change this in Game setup on the menu. You play first as red.';
@@ -1340,7 +1353,7 @@ function joinRoom(){
     rl.on('fail',function(){if(!net.conn)netMsg('Could not reach the relay. Check your internet connection.','bad')});
     rl.start();
     clearTimeout(net.joinT);
-    net.joinT=setTimeout(function(){if(!net.started)netMsg('Could not connect to that room. Check the code and make sure the host is still on the waiting screen.','bad')},16000);
+    net.joinT=setTimeout(function(){if(!net.started)netMsg('Could not connect to that game. Make sure the host is still waiting, and that both phones show the same version number at the bottom of this screen. Then run the connection check under Connection settings.','bad')},16000);
   }
   if(!window.Peer){viaRelay();return}
   getIce(function(opts){
@@ -1457,7 +1470,7 @@ function runCheck(){
   var out=$('testOut'),btn=$('btnTest'),lines=[];btn.disabled=true;
   function say(t){lines.push(t);out.textContent=lines.join('\n')}
   function step(name,fn){return new Promise(function(res){var done=false;function end(m){if(done)return;done=true;say(m);res()}fn(end)})}
-  say('Checking...');lines.length=0;
+  say('Checking...');lines.length=0;lines.push('Version '+APP_VER);
   /* 1 microphone */
   step('mic',function(end){
     if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){end('Microphone: NOT AVAILABLE. Open the game from an https:// link (not a saved file) in Safari or Chrome.');return}
@@ -1514,6 +1527,14 @@ $('joinCode').addEventListener('keydown',function(e){if(e.key==='Enter')joinRoom
 $('joinCode').addEventListener('input',function(){this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'')});
 
 /* ---------- nearby games: phones on the same Wi-Fi or hotspot find each other without a code ---------- */
+var APP_VER='2026-12-21b';
+setInterval(function(){
+  var d=$('netDiag');if(!d)return;
+  if(!net.role||net.started||$('online').hidden){d.textContent='';return}
+  var n=net.relay?net.relay.upCount():0,tot=BROKERS.length+1;
+  var room=net.peer?(net.peer.open?'connected':'not connected'):'unavailable';
+  d.textContent='Status: room server '+room+' · backup relay '+n+' of '+tot+' servers'+(n===0?' (none reachable yet)':'');
+},1000);
 var near={mqs:[],timer:null,list:null,hosts:{},tp:'',sid:0};
 function netId(cb){
   if(window.CL_NETID)return cb(window.CL_NETID);
@@ -1578,8 +1599,10 @@ function nearRender(age){
   if(codes.length)$('nearNote').textContent='Games on this network. Tap one to join.';
   else if(age>12000)$('nearNote').textContent='No games found yet. Ask the host to tap Host a game, and check you are on the same Wi-Fi or hotspot.';
 }
-$('btnNearHost').addEventListener('click',function(){if(needNet())return;createRoom();nearHost()});
-$('btnNearFind').addEventListener('click',function(){if(needNet())return;nearStop();nearFind()});
+function nearReset(){netClose();$('nearWait').hidden=true;$('btnNearCancel').hidden=true;$('nearNote').textContent=''}
+$('btnNearHost').addEventListener('click',function(){if(needNet())return;nearReset();net.wantVoice=false;createRoom();nearHost();$('nearWait').hidden=false;$('btnNearCancel').hidden=false});
+$('btnNearFind').addEventListener('click',function(){if(needNet())return;nearReset();nearFind()});
+$('btnNearCancel').addEventListener('click',nearReset);
 function copyText(t,done){
   function fallback(){var ta=document.createElement('textarea');ta.value=t;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();try{document.execCommand('copy')}catch(e){}document.body.removeChild(ta);done()}
   if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(t).then(done,fallback);else fallback();
