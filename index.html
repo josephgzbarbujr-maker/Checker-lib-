@@ -188,6 +188,7 @@ details.adv>*:last-child{margin-bottom:16px}
 .nearlist{display:flex;flex-direction:column;gap:8px}
 .nearlist .btn{width:100%;flex-direction:row;justify-content:space-between;padding:0 16px;font-size:15px}
 .nearlist .btn small{font-weight:600;color:var(--muted);font-size:12px}
+#nearNote:empty,#netMsg:empty,#netDiag:empty{display:none}
 .diag{font-size:12px;line-height:1.5;color:var(--muted);text-align:center;min-height:18px;padding:0 8px}
 .testout{font-size:13px;line-height:1.6;white-space:pre-wrap;color:var(--fg)}
 .testout:empty{display:none}
@@ -272,7 +273,7 @@ details.adv>*:last-child{margin-bottom:16px}
     <div class="modes">
       <button class="mode online" id="playOnline" type="button">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm6.9 8h-3a14 14 0 0 0-1.2-5A7 7 0 0 1 18.9 11zM12 5c.8 1 1.5 3 1.8 6h-3.6c.3-3 1-5 1.8-6zM5.1 13h3a14 14 0 0 0 1.2 5A7 7 0 0 1 5.1 13zm3-2h-3a7 7 0 0 1 4.2-5 14 14 0 0 0-1.2 5zM12 19c-.8-1-1.5-3-1.8-6h3.6c-.3 3-1 5-1.8 6zm2.7-1a14 14 0 0 0 1.2-5h3a7 7 0 0 1-4.2 5z"/></svg>
-        <div><b>Multiplayer</b><span>Two phones, one room code</span></div>
+        <div><b>Multiplayer</b><span>Same Wi-Fi or hotspot, no code</span></div>
       </button>
       <button class="mode online voicecard" id="playVoice" type="button">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11z"/></svg>
@@ -1027,7 +1028,7 @@ function Mq(url){
   t.stop=function(){stopped=true;t.up=false;clearInterval(pingT);clearTimeout(conT);try{ws&&ws.close()}catch(e){}};
 }
 function Relay(topic){
-  var r=this,mqs=[],seen={},stopped=false,nt={ws:null,up:false,dead:false,retry:0,lastId:null,q:Promise.resolve()},tp='checkerlib-v1/'+topic;
+  var r=this,mqs=[],seen={},recent=[],stopped=false,nt={ws:null,up:false,dead:false,retry:0,lastId:null,q:Promise.resolve()},tp='checkerlib-v1/'+topic;
   emitter(r);r.me=Math.random().toString(36).slice(2,10);r.ready=false;
   function up(){if(!r.ready){r.ready=true;r.emit('ready')}}
   function handle(str){
@@ -1054,7 +1055,8 @@ function Relay(topic){
   r.start=function(){
     BROKERS.forEach(function(u){
       var q=new Mq(u);mqs.push(q);q.sub(tp);
-      q.on('open',up);q.on('msg',function(e){handle(dec8.decode(e.payload))});q.on('dead',checkFail);q.start();
+      q.on('open',function(){up();var now=Date.now();recent=recent.filter(function(x){return now-x.t<20000});recent.forEach(function(x){q.pub(tp,x.b)})});
+      q.on('msg',function(e){handle(dec8.decode(e.payload))});q.on('dead',checkFail);q.start();
     });
     ntConnect();
   };
@@ -1062,6 +1064,7 @@ function Relay(topic){
   r.post=function(o){
     o.s=r.me;o.i=Math.random().toString(36).slice(2,12);var body=JSON.stringify(o);
     mqs.forEach(function(q){q.pub(tp,body)});
+    if(o.t==='rhello'||o.t==='rwelcome'){recent.push({t:Date.now(),b:body});if(recent.length>6)recent.shift()}
     if(nt.up)nt.q=nt.q.then(function(){return fetch('https://ntfy.sh/'+topic,{method:'POST',body:body}).then(function(res){if(res.status===429&&!mqs.some(function(q){return q.up}))r.emit('limit')}).catch(function(){})});
   };
   r.stop=function(){stopped=true;mqs.forEach(function(q){q.stop()});try{nt.ws&&nt.ws.close()}catch(e){}};
@@ -1343,7 +1346,7 @@ function joinRoom(){
     netMsg('Connecting through the relay...');
     var rl=new Relay('checkerroyal-'+code);net.relay=rl;var tries=0,tm=null;
     rl.on('ready',function(){
-      function hello(){if(net.conn||net.started||tries++>6){clearInterval(tm);return}rl.post({t:'rhello'})}
+      function hello(){if(net.conn||net.started||tries++>14){clearInterval(tm);return}rl.post({t:'rhello'})}
       hello();tm=setInterval(hello,2000);
     });
     rl.on('msg',function(m){
@@ -1353,7 +1356,7 @@ function joinRoom(){
     rl.on('fail',function(){if(!net.conn)netMsg('Could not reach the relay. Check your internet connection.','bad')});
     rl.start();
     clearTimeout(net.joinT);
-    net.joinT=setTimeout(function(){if(!net.started)netMsg('Could not connect to that game. Make sure the host is still waiting, and that both phones show the same version number at the bottom of this screen. Then run the connection check under Connection settings.','bad')},16000);
+    net.joinT=setTimeout(function(){if(!net.started&&!net.conn)netMsg('Could not connect to that game. Make sure the host is still waiting, and that both phones show the same version number at the bottom of this screen. Then run the connection check under Connection settings.','bad')},16000);
   }
   if(!window.Peer){viaRelay();return}
   getIce(function(opts){
@@ -1494,12 +1497,19 @@ function runCheck(){
       p.on('error',function(){clearTimeout(tm);try{p.destroy()}catch(e){}end('Room server: NOT REACHABLE. The direct link will not work on this network.')});
     });
   })}).then(function(){
-  /* 3 relay */
+  /* 3 relay: send a real test message through each server */
   return step('rl',function(end){
-    var rl=new Relay('checkerroyal-test'+genCode(false)),tm=setTimeout(function(){try{rl.stop()}catch(e){}end('Backup relay: NOT REACHABLE. Try Wi-Fi instead of mobile data, or turn off VPN and data saver.')},8000);
-    rl.on('ready',function(){clearTimeout(tm);setTimeout(function(){var n=rl.upCount();try{rl.stop()}catch(e){}end('Backup relay: OK ('+n+' of '+(BROKERS.length+1)+' servers reachable).')},1800)});
-    rl.on('fail',function(){clearTimeout(tm);try{rl.stop()}catch(e){}end('Backup relay: NOT REACHABLE. Try Wi-Fi instead of mobile data, or turn off VPN and data saver.')});
-    rl.start();
+    var names=BROKERS.map(function(u){return u.replace(/^wss?:\/\//,'').replace(/\/.*$/,'')}),res=[],pend=BROKERS.length,tp='checkerlib-v1/test/'+genCode(false),all=[];
+    function done(){if(pend>0)return;all.forEach(function(q){q.stop()});var ok=res.filter(function(x){return x.ok}).length;
+      end('Backup relay: '+(ok?'OK':'NOT WORKING')+' ('+ok+' of '+BROKERS.length+' servers delivered a test message)\n'+res.map(function(x){return '  '+x.n+': '+(x.ok?'OK':x.why)}).join('\n')+(ok?'':'\nTry Wi-Fi instead of mobile data, or turn off VPN and data saver.'))}
+    BROKERS.forEach(function(u,i){
+      var A=new Mq(u),B=new Mq(u),settled=false,tm;all.push(A,B);
+      function fin(ok,why){if(settled)return;settled=true;clearTimeout(tm);res[i]={n:names[i],ok:ok,why:why};pend--;done()}
+      tm=setTimeout(function(){fin(false,A.up&&B.up?'connected but no message arrived':'could not connect')},8000);
+      B.sub(tp);B.on('msg',function(){fin(true)});
+      function go(){if(A.up&&B.up)setTimeout(function(){A.pub(tp,'x')},500)}
+      A.on('open',go);B.on('open',go);A.start();B.start();
+    });
   })}).then(function(){
   /* 4 direct route and voice relay */
   return step('ice',function(end){
@@ -1527,7 +1537,7 @@ $('joinCode').addEventListener('keydown',function(e){if(e.key==='Enter')joinRoom
 $('joinCode').addEventListener('input',function(){this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'')});
 
 /* ---------- nearby games: phones on the same Wi-Fi or hotspot find each other without a code ---------- */
-var APP_VER='2026-12-21b';
+var APP_VER='2026-12-22b';
 setInterval(function(){
   var d=$('netDiag');if(!d)return;
   if(!net.role||net.started||$('online').hidden){d.textContent='';return}
